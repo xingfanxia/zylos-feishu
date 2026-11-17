@@ -185,9 +185,14 @@ cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu
 EOF
 ```
 
-> ⚠️ `[MEDIA:...]` must be the only content in the message. Send text and media as separate calls.
+> The `[MEDIA:...]` directive takes its own line; text above or below it is sent
+> as a caption before or after the file. One file per message.
 > An `.mp4` sent with `[MEDIA:file]` is also delivered as inline video media;
 > other file types remain ordinary attachments.
+> Limits are checked before upload: images up to 10 MB (a larger image goes as a
+> file attachment), videos and files up to 30 MB (larger ones are refused at once).
+> The send result ends with `sent: … (message om_…)`, `not sent: <why>`, or
+> `unknown: …`. Tell the user a file was sent only on `sent`; never resend an `unknown` one.
 
 Direct send (bypasses C4 logging, for testing only):
 ```bash

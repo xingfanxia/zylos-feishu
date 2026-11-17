@@ -21,13 +21,16 @@ dotenv.config({ path: path.join(process.env.HOME, 'zylos/.env') });
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
 import { convertAtMentionsForCard, senderMentionOnce } from '../src/lib/at-mention.js';
-import { sendToGroup, sendMessage, uploadImage, sendImage, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
-import { sendFileMediaThreadAware } from '../src/lib/file-media.js';
+import { sendToGroup, sendMessage, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
+import { sendMediaFile } from '../src/lib/media-send.js';
 import { parseMediaMessage } from '../src/lib/media-directive.js';
 
 const TYPING_DIR = path.join(DATA_DIR, 'typing');
 
 const MAX_LENGTH = 2000;  // Feishu message max length
+// The C4 broker stops this script after 135 s; finish media sends before then
+// so the agent always gets this script's own result.
+const MEDIA_DEADLINE = Date.now() + 125000;
 
 // Parse arguments
 const args = process.argv.slice(2);
@@ -304,49 +307,12 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
 }
 
 /**
- * Send media (image, file, or video).
- * Thread-aware: in topic threads, reply to parent||root to stay in topic.
+ * Send media (image, file, or video): size-checked, thread-aware, and
+ * confirmed by reading the chat back when Feishu does not answer.
+ * See src/lib/media-send.js.
  */
-async function sendMedia(type, filePath) {
-  const trimmedPath = filePath.trim();
-  const { chatId, root, parent } = parsedEndpoint;
-  // p2p DMs never reply-to (invisible in the 1:1 view); only groups reply.
-  const replyTarget = chooseReplyTarget(parsedEndpoint);
-
-  if (type === 'image') {
-    const uploadResult = await uploadImage(trimmedPath);
-    if (!uploadResult.success) {
-      throw new Error(`Failed to upload image: ${uploadResult.message}`);
-    }
-    if (replyTarget) {
-      try {
-        const result = await replyToMessage(replyTarget, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-        if (result.success) return '[sent image]';
-        console.log('[feishu] Image reply failed, falling back to sendImage:', result.message);
-        if (parent && root && parent !== root) {
-          const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-          if (rootReply.success) return '[sent image]';
-          console.log('[feishu] Image root reply fallback failed, falling back to sendImage:', rootReply.message);
-        }
-      } catch (err) {
-        console.log('[feishu] Image reply threw, falling back:', err.message);
-        if (parent && root && parent !== root) {
-          try {
-            const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image');
-            if (rootReply.success) return '[sent image]';
-          } catch {}
-        }
-      }
-    }
-    const sendResult = await sendImage(chatId, uploadResult.imageKey);
-    if (!sendResult.success) {
-      throw new Error(`Failed to send image: ${sendResult.message}`);
-    }
-    return '[sent image]';
-  }
-
-  const result = await sendFileMediaThreadAware({ endpoint: parsedEndpoint, type, filePath: trimmedPath });
-  return result.recordLabel;
+function sendMedia(type, filePath) {
+  return sendMediaFile({ endpoint: parsedEndpoint, type, filePath, deadline: MEDIA_DEADLINE });
 }
 
 /**
@@ -411,7 +377,10 @@ async function send() {
     if (media) {
       // Text before the media may fail normally: nothing has been sent yet.
       if (media.before) await sendText(endpointId, media.before);
-      const recordLabel = await sendMedia(media.type, media.path);
+      const result = await sendMedia(media.type, media.path);
+      // The one line the C4 broker hands back to the agent.
+      console.log(`C4-RESULT: ${result.text}`);
+      if (result.status !== 'sent') process.exit(1);
       // Text after the media is best effort: the media already landed, so a
       // failure here must not fail the send and cause a duplicate on retry.
       if (media.after) {
@@ -421,7 +390,7 @@ async function send() {
           console.error(`Warning: media sent but trailing text failed: ${capErr.message}`);
         }
       }
-      await recordOutgoing(recordLabel);
+      await recordOutgoing(result.recordLabel);
     } else {
       await sendText(endpointId, message);
       await recordOutgoing(message);

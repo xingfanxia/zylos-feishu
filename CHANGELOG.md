@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Media sends (`[MEDIA:image|file|video]`) are checked against Feishu's
+  limits before upload: an image over 10 MB goes as a file attachment, a video
+  or file over 30 MB is refused at once with a plain reason. Three videos of
+  Elaine's failed upload with `234006` after the full upload wait (2026-10-26,
+  11-07, 11-08).
+- Media sends end with one `C4-RESULT:` line (`sent: … (message om_…)`,
+  `not sent: <why>`, `unknown: …`) that the C4 broker hands to the agent.
+  Before, a broker send reported only `channel_send_failed:exit_1`.
 - Group replies @-mention the person who asked. The inbound endpoint carries
   `|sender:<open_id>` and `scripts/send.js` prefixes the first chunk with that
   mention, unless the reply already mentions them. Only the first text message
@@ -16,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upgrade on 2026-08-20.
 
 ### Fixed
+- A media message that Feishu does not answer (timeout, dropped connection,
+  5xx) is no longer reported failed and resent by the agent: the chat is read
+  back for the uploaded key. Found means sent; confirmed absent means one more
+  send with the same `uuid` (Feishu dedupes a uuid for an hour); a chat that
+  cannot be read means `unknown`. An unanswered topic reply no longer falls
+  back to a second send in the chat.
 - The bot's own cards in lazily loaded history read as their content, not as
   raw JSON with Feishu's "请升级至最新版本客户端" notice: history is fetched with
   `card_msg_content_type: user_card_content` and card rows are parsed. That

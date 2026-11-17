@@ -45,6 +45,13 @@ test('a timed-out image upload is retried and then succeeds (2026-11-04 failure 
   assert.equal(f.uploads()[0].timeout, 40000);
 });
 
+test('a gateway 504 on upload is retried (2026-10-26 failure mode)', async () => {
+  const f = fakeHttp([httpErr(504, '<html>'), { code: 0, data: { image_key: 'img_2' } }]);
+  const result = await uploadImage(file(), 'message', { http: f.http, sleep: noSleep });
+  assert.equal(result.imageKey, 'img_2');
+  assert.equal(f.uploads().length, 2);
+});
+
 test('a 400 is not retried and its Feishu code, msg and log_id are reported', async () => {
   const f = fakeHttp([httpErr(400, { code: 234001, msg: 'Invalid request param.', error: { log_id: 'L1' } })]);
   const result = await uploadImage(file(), 'message', { http: f.http, sleep: noSleep });

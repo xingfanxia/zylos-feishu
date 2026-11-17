@@ -200,7 +200,9 @@ Claude needs to reply
 ```bash
 # Location: ~/zylos/.claude/skills/feishu/scripts/send.js
 # Usage: node send.js <chat_id> <message>
-# Returns: 0 on success, non-zero on failure
+# Returns: 0 on success, non-zero on failure. A media send also prints one
+# `C4-RESULT: sent|not sent|unknown: ...` line for the agent
+# (src/lib/media-send.js: size check, upload, send with uuid, read-back).
 
 # Plain text
 node send.js "oc_xxx" "Hello!"
