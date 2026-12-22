@@ -37,8 +37,7 @@ zylos-feishu is a Zylos communication component that enables bidirectional messa
 
 ### 1.3 Out of Scope
 
-- Voice message handling
-- Video processing
+- Video analysis (videos are only downloaded)
 - Feishu approval/calendar creation (handled via CLI)
 - Feishu interactive card messages
 
@@ -135,6 +134,8 @@ zylos-feishu is a Zylos communication component that enables bidirectional messa
 | Contact | lib/contact.js | User information lookup |
 | C4 | lib/c4.js | Call c4-receive, pass `--session-group` when Core supports it, handle rejections |
 | Session group | lib/session-group.js | Derive the session group from an endpoint (fixed rules); chat type cache for bare chat ids |
+| Mentions | lib/mentions.js | Resolve `@_user_N` keys in inbound text to names |
+| Inbound media | lib/inbound-media.js | Label inbound voice/video; transcribe voice notes with Gemini |
 | Endpoint | lib/endpoint.js | Build/parse the structured endpoint string |
 | Redact | lib/redact.js | Mask secrets (app_secret, tokens, Authorization, encrypt_key, verification_token, API/private keys, the internal record-outgoing secret) in SDK logger output (API Client, WSClient, EventDispatcher), console logs of the service and `scripts/send.js` (arguments formatted, then redacted) and `admin.js show`; bounded, memoized copy of logged objects. Masks legacy `t-`/`u-`/`a-`/`ur-` tokens and JWS-shaped (`eyJ…`) OAuth v2 tokens. The webhook handler never logs raw request bodies, headers or tokens. Non-secret output equals `util.format` for plain objects, arrays, Maps, Sets, class instances, symbol keys and errors (incl. `[cause]`, `[errors]`, subclasses); it differs for collections over 100 entries (`… N more` marker), values past the 5000-value budget (`[Truncated]`), Buffers (`[binary N bytes]`), URL objects (string), axios errors (summary), accessors (value, not `[Getter]`), Array/Map/Set subclass names, and harmless text that looks like a secret. Same module as zylos-lark |
 | Group context | lib/group-context.js | Group context window after the cursor; `markCursorDelivered` (cursor moves only after Core confirms) |
