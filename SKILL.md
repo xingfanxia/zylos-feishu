@@ -225,9 +225,24 @@ EOF
 cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>|type:p2p"
 [MEDIA:file]/path/to/file.pdf
 EOF
+
+# Send MP4 video as inline-playable media
+cat <<'EOF' | node ~/zylos/.claude/skills/comm-bridge/scripts/c4-send.js "feishu" "<chat_id>|type:p2p"
+[MEDIA:video]/path/to/video.mp4
+EOF
 ```
 
-> ⚠️ `[MEDIA:...]` must be the only content in the message. Send text and media as separate calls.
+> The `[MEDIA:...]` directive takes its own line; text above or below it is sent
+> as a caption before or after the file. One file per message.
+> An `.mp4` sent with `[MEDIA:file]` or as an attachment is also inline video;
+> other file types remain ordinary attachments.
+> Limits are checked before upload: images up to 10 MB (with `[MEDIA:image]` a
+> larger one goes as a file; as an attachment it is refused), videos and files
+> up to 30 MB.
+> The result of a media or attachment send is one line: `sent: … (message om_…)`,
+> `not sent: <why>`, or `unknown: …`. Tell the user a file was sent only on
+> `sent`; never resend an `unknown` one, and after a partly delivered send
+> resend only what the line lists as not sent.
 
 Direct send (bypasses C4 logging, for testing only):
 ```bash

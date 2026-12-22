@@ -140,6 +140,9 @@ zylos-feishu is a Zylos communication component that enables bidirectional messa
 | Record outgoing | lib/record-outgoing.js | `POST /internal/record-outgoing` (127.0.0.1, both modes): put the bot's own replies into the chat history |
 | Redact | lib/redact.js | Mask secrets (app_secret, tokens, Authorization, encrypt_key, verification_token, API/private keys, the internal record-outgoing secret) in SDK logger output (API Client, WSClient, EventDispatcher), console logs of the service and `scripts/send.js` (arguments formatted, then redacted) and `admin.js show`; bounded, memoized copy of logged objects. Masks legacy `t-`/`u-`/`a-`/`ur-` tokens and JWS-shaped (`eyJ…`) OAuth v2 tokens. The webhook handler never logs raw request bodies, headers or tokens. Non-secret output equals `util.format` for plain objects, arrays, Maps, Sets, class instances, symbol keys and errors (incl. `[cause]`, `[errors]`, subclasses); it differs for collections over 100 entries (`… N more` marker), values past the 5000-value budget (`[Truncated]`), Buffers (`[binary N bytes]`), URL objects (string), axios errors (summary), accessors (value, not `[Getter]`), Array/Map/Set subclass names, and harmless text that looks like a secret. Same module as zylos-lark |
 | Group context | lib/group-context.js | Group context window after the cursor; `markCursorDelivered` (cursor moves only after Core confirms) |
+| Media send | lib/media-send.js | Send media and attachment packets without duplicates; result line for the agent |
+| Upload | lib/upload.js | Multipart upload with size-aware timeout and retry; tenant token |
+| Media directive | lib/media-directive.js | Parse a `[MEDIA:type]path` line and the captions around it |
 | Send | scripts/send.js | C4 standard interface for sending text and media |
 | Session group query | scripts/session-group.js | Print the session group for an endpoint |
 | Admin | src/admin.js | CLI for managing config (groups, whitelist, owner) |
@@ -213,7 +216,9 @@ Claude needs to reply
 ```bash
 # Location: ~/zylos/.claude/skills/feishu/scripts/send.js
 # Usage: node send.js <chat_id> <message>
-# Returns: 0 on success, non-zero on failure
+# Returns: 0 on success, non-zero on failure. A media or attachment send also
+# prints one `C4-RESULT: sent|not sent|unknown: ...` line for the agent
+# (src/lib/media-send.js: size check, upload, send with uuid, read-back).
 
 # Plain text
 node send.js "oc_xxx" "Hello!"

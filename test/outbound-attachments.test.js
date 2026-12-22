@@ -23,17 +23,23 @@ const client = dataModule(common + `
   };
   export const getClient = () => ({ im: {
     message: { create: request => send('send', request), reply: request => send('reply', request) },
-    file: { create: async ({ data }) => {
-      emit('fileUpload', { name: data.file_name, type: data.file_type, text: await text(data.file) });
-      return { data: { file_key: 'key-' + data.file_name } };
-    } },
   } });
 `);
 const axios = dataModule(common + `
   import { PassThrough } from 'node:stream';
+  import { getClient } from ${JSON.stringify(client)};
   export default async ({ url, data }) => {
-    if (url.includes('tenant_access_token')) return { data: { tenant_access_token: 'fixture-token' } };
+    if (url.includes('tenant_access_token')) return { data: { tenant_access_token: 'fixture-token', expire: 7200 } };
+    const { message } = getClient().im;
+    const reply = url.match(/\\/messages\\/([^/]+)\\/reply$/);
+    if (reply) return { data: await message.reply({ path: { message_id: reply[1] }, data }) };
+    if (url.includes('/im/v1/messages?')) return { data: await message.create({ data }) };
     const parts = await text(data.pipe(new PassThrough()));
+    if (url.endsWith('/im/v1/files')) {
+      const field = name => parts.match(new RegExp('name="' + name + '"[^]*?\\r\\n\\r\\n([^]*?)\\r\\n--'))[1];
+      emit('fileUpload', { name: field('file_name'), type: field('file_type'), text: field('file') });
+      return { data: { code: 0, data: { file_key: 'key-' + field('file_name') } } };
+    }
     emit('imageUpload', {
       originalName: parts.includes('filename="original.png"'),
       imageBytes: parts.includes('\\r\\n\\r\\nfixture\\r\\n'),
@@ -43,7 +49,8 @@ const axios = dataModule(common + `
 `);
 const loader = dataModule(`
   export function resolve(specifier, context, nextResolve) {
-    if (context.parentURL?.endsWith('/src/lib/message.js')) {
+    // Every module that talks to Feishu gets the mocks; nothing reaches the network.
+    if (context.parentURL?.includes('/src/lib/')) {
       if (specifier === './client.js') return { shortCircuit: true, url: ${JSON.stringify(client)} };
       if (specifier === 'axios') return { shortCircuit: true, url: ${JSON.stringify(axios)} };
     }
@@ -79,7 +86,8 @@ function fixture(t, enabled = true) {
     });
     assert.ifError(child.error);
     const events = child.stdout.split('\n').filter(line => line.startsWith('MOCK:'));
-    return { status: child.status, stderr: child.stderr, calls: events.map(line => JSON.parse(line.slice(5))) };
+    const outcome = child.stdout.match(/^C4-RESULT: (.*)$/m)?.[1];
+    return { status: child.status, stderr: child.stderr, outcome, calls: events.map(line => JSON.parse(line.slice(5))) };
   }
   return { send, attach, home, file, dataDir };
 }
@@ -95,6 +103,7 @@ test('stdin sends caption and image in one native post and records the original 
     [{ tag: 'text', text: 'Caption' }], [{ tag: 'img', image_key: 'image-key' }],
   ]);
   assert.match(result.calls[2].text, /Caption\n\[sent attachment: original\.png\]/);
+  assert.equal(result.outcome, 'sent: text with original.png (message out).');
 });
 
 test('plain caption with an image uses native post mention nodes', t => {
@@ -269,6 +278,7 @@ test('rejects the entire batch before uploading any files', t => {
     const result = send({ attachments: [first, invalid] });
     assert.equal(result.status, 1, invalid.path);
     assert.ok(result.stderr.includes(message), result.stderr);
+    assert.equal(result.outcome, `not sent: ${message}. Nothing reached the chat.`);
     assert.deepEqual(result.calls, [], invalid.path);
   }
   for (const attachments of [[], Array(11).fill(first)]) {
@@ -276,4 +286,38 @@ test('rejects the entire batch before uploading any files', t => {
     assert.equal(result.status, 1);
     assert.deepEqual(result.calls, []);
   }
+});
+
+test('an mp4 attachment is inline video; other files stay files', t => {
+  const { send, attach } = fixture(t);
+  const result = send({ content: '', attachments: [attach('file', 'clip.MP4'), attach('file', 'a.pdf')] });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.calls.slice(0, 4).map(call => call.type ?? call.msg_type), ['mp4', 'pdf', 'media', 'file']);
+  assert.equal(result.outcome, 'sent: clip.MP4, a.pdf (message out, out).');
+});
+
+test('a partly delivered packet says what is already in the chat', t => {
+  const { send, attach } = fixture(t);
+  const result = send({ attachments: [attach('file', 'a.pdf'), attach('file', 'b.pdf')] }, { env: { REJECT_TYPE: 'file' } });
+  assert.equal(result.status, 1);
+  assert.equal(result.outcome, 'not sent: Feishu refused the a.pdf message (code 42, rejected). '
+    + 'Already in the chat, do not send again: text. Not sent: b.pdf.');
+});
+
+test('[MEDIA:] with captions sends text, media, text in order, in the thread, mentioning the asker once', t => {
+  const { send, file } = fixture(t);
+  const result = send({
+    endpoint_id: 'oc_chat|type:group|root:om_root|parent:om_parent|msg:om_t|thread:omt_1|req:ou_asker',
+    content: `before\n[MEDIA:file]${file}\nafter`,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const replies = result.calls.filter(call => call.kind === 'reply');
+  assert.deepEqual(replies.map(call => [call.target, call.reply_in_thread, call.content]), [
+    ['om_parent', true, { text: '<at user_id="ou_asker"></at> before' }],
+    ['om_parent', true, { file_key: 'key-actual.bin' }],
+    ['om_parent', true, { text: 'after' }],
+  ]);
+  assert.match(replies[1].uuid, /^[0-9a-f-]{36}$/);
+  assert.equal(result.outcome, 'sent: the file is in the chat (message out).');
+  assert.equal(result.calls.at(-1).text, 'before\n[sent file]\nafter');
 });
