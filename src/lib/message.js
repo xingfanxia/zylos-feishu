@@ -5,9 +5,9 @@
 import fs from 'fs';
 import path from 'path';
 import axios from 'axios';
-import FormData from 'form-data';
 import { getClient } from './client.js';
 import { getCredentials, getProxyConfig } from './config.js';
+import { uploadMultipart } from './upload.js';
 
 /**
  * Get fresh access token for direct API calls
@@ -226,37 +226,16 @@ export async function downloadImage(messageId, imageKey, savePath) {
 /**
  * Upload image to Feishu
  */
-export async function uploadImage(imagePath, imageType = 'message', attachment) {
+export async function uploadImage(imagePath, imageType = 'message', attachment, deps = {}) {
   try {
-    const token = await getAccessToken();
-    const proxy = getProxyConfig();
-
-    const form = new FormData();
-    form.append('image_type', imageType);
-    const image = uploadStream(imagePath, attachment);
-    if (attachment) {
-      form.append('image', image, { filename: attachment.name, knownLength: attachment.size });
-    } else {
-      form.append('image', image);
+    const data = await uploadMultipart(
+      'https://open.feishu.cn/open-apis/im/v1/images',
+      { image_type: imageType }, 'image', imagePath, { ...deps, attachment },
+    );
+    if (data?.code === 0) {
+      return { success: true, imageKey: data.data.image_key, message: 'Image uploaded successfully' };
     }
-
-    const res = await axios({
-      method: 'POST',
-      url: 'https://open.feishu.cn/open-apis/im/v1/images',
-      headers: {
-        'Authorization': 'Bearer ' + token,
-        ...form.getHeaders()
-      },
-      data: form,
-      timeout: 30000,
-      proxy
-    });
-
-    if (res.data.code === 0) {
-      return { success: true, imageKey: res.data.data.image_key, message: 'Image uploaded successfully' };
-    } else {
-      return { success: false, message: `Failed to upload image: ${res.data.msg}`, code: res.data.code };
-    }
+    return { success: false, message: `Failed to upload image: ${data?.msg}`, code: data?.code };
   } catch (err) {
     return { success: false, message: err.message };
   }
@@ -329,36 +308,19 @@ function inferFileType(ext) {
 /**
  * Upload file to Feishu
  */
-function uploadStream(filePath, attachment) {
-  return fs.createReadStream(filePath, attachment && {
-    fd: attachment.handle.fd,
-    autoClose: false,
-    start: 0,
-    end: attachment.size - 1,
-  });
-}
-
-export async function uploadFile(filePath, fileType, attachment) {
-  const client = getClient();
-
+export async function uploadFile(filePath, fileType, attachment, deps = {}) {
   try {
     const name = attachment?.name ?? path.basename(filePath);
     if (!fileType) fileType = inferFileType(path.extname(name));
-
-    const res = await client.im.file.create({
-      data: {
-        file_type: fileType,
-        file_name: name,
-        file: uploadStream(filePath, attachment),
-      },
-    });
-
-    const fileKey = res.file_key ?? res.data?.file_key;
-    if (fileKey) {
-      return { success: true, fileKey, message: 'File uploaded successfully' };
-    } else {
-      return { success: false, message: `Failed to upload file: ${res.msg ?? JSON.stringify(res)}`, code: res.code };
+    const data = await uploadMultipart(
+      'https://open.feishu.cn/open-apis/im/v1/files',
+      { file_type: fileType, file_name: name }, 'file', filePath, { ...deps, attachment },
+    );
+    const fileKey = data?.data?.file_key;
+    if (data?.code === 0 && fileKey) {
+      return { success: true, fileKey, fileType, message: 'File uploaded successfully' };
     }
+    return { success: false, message: `Failed to upload file: ${data?.msg ?? JSON.stringify(data)}`, code: data?.code };
   } catch (err) {
     return { success: false, message: err.message };
   }
@@ -547,9 +509,9 @@ export function extractPermissionError(err) {
 }
 
 /**
- * Send file message
+ * Send file message. An uploaded MP4 goes as msgType 'media' (inline video).
  */
-export async function sendFile(receiveId, fileKey, receiveIdType = 'chat_id') {
+export async function sendFile(receiveId, fileKey, receiveIdType = 'chat_id', msgType = 'file') {
   const client = getClient();
 
   try {
@@ -557,7 +519,7 @@ export async function sendFile(receiveId, fileKey, receiveIdType = 'chat_id') {
       params: { receive_id_type: receiveIdType },
       data: {
         receive_id: receiveId,
-        msg_type: 'file',
+        msg_type: msgType,
         content: JSON.stringify({ file_key: fileKey }),
       },
     });

@@ -6,6 +6,7 @@
  *   ./send.js <endpoint_id> "message text"
  *   ./send.js <endpoint_id> "[MEDIA:image]/path/to/image.png"
  *   ./send.js <endpoint_id> "[MEDIA:file]/path/to/document.pdf"
+ *   ./send.js <endpoint_id> "[MEDIA:video]/path/to/video.mp4"
  *
  * Exit codes:
  *   0 - Success
@@ -21,7 +22,9 @@ import { chooseReplyTarget } from '../src/lib/reply-target.js';
 import { buildPostTextParagraph, convertAtMentionsForCard, senderMentionOnce } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
-import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
+import { planMedia, sendBatch, sendMediaFile, uploadBudgetMs } from '../src/lib/media-send.js';
+import { parseMediaMessage } from '../src/lib/media-directive.js';
+import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, uploadFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
 
 // Same log redaction as the service (src/lib/redact.js).
 installConsoleRedaction();
@@ -29,6 +32,9 @@ installConsoleRedaction();
 const TYPING_DIR = path.join(DATA_DIR, 'typing');
 
 const MAX_LENGTH = 2000;  // Feishu message max length
+// The C4 broker stops this script after 135 s; finish media sends before then
+// so the agent always gets this script's own result.
+const MEDIA_DEADLINE = Date.now() + 125000;
 
 let outbound;
 try {
@@ -80,8 +86,7 @@ if (!config.enabled) {
   process.exit(1);
 }
 
-// Parse media prefix
-const mediaMatch = message.match(/^\[MEDIA:(\w+)\](.+)$/);
+const media = parseMediaMessage(message);
 
 /**
  * Split long message into chunks (markdown-aware).
@@ -308,142 +313,55 @@ async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
 }
 
 /**
- * Send media (image or file).
- * Thread-aware: in topic threads, reply to parent||root to stay in topic.
+ * Upload every attachment, then send caption, images and files in order.
+ * Returns the sendBatch result; throws when an upload fails (nothing was sent).
  */
-async function sendMedia(type, filePath) {
-  const trimmedPath = filePath.trim();
-  const { chatId, root, parent } = parsedEndpoint;
-  // p2p DMs only reply-to inside a topic thread (see reply-target.js).
-  const replyTarget = chooseReplyTarget(parsedEndpoint);
-
-  if (type === 'image') {
-    const uploadResult = await uploadImage(trimmedPath);
-    if (!uploadResult.success) {
-      throw new Error(`Failed to upload image: ${uploadResult.message}`);
-    }
-    if (replyTarget) {
-      try {
-        const result = await replyToMessage(replyTarget, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-        if (result.success) return;
-        console.log('[feishu] Image reply failed, falling back to sendImage:', result.message);
-        if (parent && root && parent !== root) {
-          const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-          if (rootReply.success) return;
-          console.log('[feishu] Image root reply fallback failed, falling back to sendImage:', rootReply.message);
-        }
-      } catch (err) {
-        console.log('[feishu] Image reply threw, falling back:', err.message);
-        if (parent && root && parent !== root) {
-          try {
-            const rootReply = await replyToMessage(root, JSON.stringify({ image_key: uploadResult.imageKey }), 'image', threadOpts());
-            if (rootReply.success) return;
-          } catch {}
-        }
-      }
-    }
-    const sendResult = await sendImage(chatId, uploadResult.imageKey);
-    if (!sendResult.success) {
-      throw new Error(`Failed to send image: ${sendResult.message}`);
-    }
-  } else if (type === 'file') {
-    const uploadResult = await uploadFile(trimmedPath);
-    if (!uploadResult.success) {
-      throw new Error(`Failed to upload file: ${uploadResult.message}`);
-    }
-    if (replyTarget) {
-      try {
-        const result = await replyToMessage(replyTarget, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-        if (result.success) return;
-        console.log('[feishu] File reply failed, falling back to sendFile:', result.message);
-        if (parent && root && parent !== root) {
-          const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-          if (rootReply.success) return;
-          console.log('[feishu] File root reply fallback failed, falling back to sendFile:', rootReply.message);
-        }
-      } catch (err) {
-        console.log('[feishu] File reply threw, falling back:', err.message);
-        if (parent && root && parent !== root) {
-          try {
-            const rootReply = await replyToMessage(root, JSON.stringify({ file_key: uploadResult.fileKey }), 'file', threadOpts());
-            if (rootReply.success) return;
-          } catch {}
-        }
-      }
-    }
-    const sendResult = await sendFile(chatId, uploadResult.fileKey);
-    if (!sendResult.success) {
-      throw new Error(`Failed to send file: ${sendResult.message}`);
-    }
-  } else {
-    throw new Error(`Unsupported media type: ${type}`);
-  }
-}
-
-async function sendAttachmentMessage(content, type, isFirstChunk) {
-  const { chatId, root } = parsedEndpoint;
-  const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
-  let result;
-  if (replyTarget) {
-    result = await replyToMessage(replyTarget, content, type, threadOpts());
-    if (result.success) return;
-    if (root && root !== replyTarget) {
-      result = await replyToMessage(root, content, type, threadOpts());
-      if (result.success) return;
-    }
-  }
-  result = await sendMessage(chatId, content, 'chat_id', type);
-  if (!result.success) throw new Error(result.message);
-}
-
 async function sendAttachments(files) {
   const images = [];
+  const imageNames = [];
   const fileMessages = [];
   for (const attachment of files) {
+    const plan = planMedia(attachment.kind, attachment.name, attachment.size);
+    const deps = { deadlineMs: uploadBudgetMs(MEDIA_DEADLINE) };
     if (attachment.kind === 'image') {
-      const result = await uploadImage(attachment.path, 'message', attachment);
-      if (!result.success) throw new Error(result.message);
+      const result = await uploadImage(attachment.path, 'message', attachment, deps);
+      if (!result.success) throw new Error(`${attachment.name}: ${result.message}`);
       images.push({ tag: 'img', image_key: result.imageKey });
+      imageNames.push(attachment.name);
     } else {
-      const result = await uploadFile(attachment.path, undefined, attachment);
-      if (!result.success) throw new Error(result.message);
-      fileMessages.push({ file_key: result.fileKey });
+      const result = await uploadFile(attachment.path, plan.uploadType, attachment, deps);
+      if (!result.success) throw new Error(`${attachment.name}: ${result.message}`);
+      fileMessages.push({ label: attachment.name, msgType: plan.msgType, content: { file_key: result.fileKey }, key: result.fileKey });
     }
   }
 
   const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
   const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
-  let sent = 0;
+  const outgoing = [];
+  const imageKey = images[0]?.image_key;
   for (const [index, rawChunk] of chunks.entries()) {
     // Posts and text messages share the text mention syntax; cards convert it.
     const chunk = senderMention.prefix('text', rawChunk) + rawChunk;
     senderMention.sent();
+    const label = chunks.length > 1 ? `text part ${index + 1}` : 'text';
     if (images.length && index === chunks.length - 1) {
       const body = useCard
         ? [{ tag: 'md', text: chunk }]
         : buildPostTextParagraph(chunk);
       const content = [body, ...images.map(image => [image])];
-      await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+      outgoing.push({ label: `${label} with ${imageNames.join(', ')}`, msgType: 'post', content: { zh_cn: { content } }, key: imageKey });
     } else if (useCard) {
-      const isFirstChunk = sent++ === 0;
       const card = buildMarkdownCard(convertAtMentionsForCard(chunk));
-      try {
-        await sendAttachmentMessage(card, 'interactive', isFirstChunk);
-      } catch (error) {
-        console.log('[feishu] Card send failed, falling back to text:', error.message);
-        await sendAttachmentMessage(chunk, 'text', isFirstChunk);
-      }
+      outgoing.push({ label, msgType: 'interactive', content: card, fallback: { msgType: 'text', content: { text: chunk } } });
     } else {
-      await sendAttachmentMessage(chunk, 'text', sent++ === 0);
+      outgoing.push({ label, msgType: 'text', content: { text: chunk } });
     }
   }
   if (!chunks.length && images.length) {
     const content = images.map(image => [image]);
-    await sendAttachmentMessage({ zh_cn: { content } }, 'post', sent++ === 0);
+    outgoing.push({ label: imageNames.join(', '), msgType: 'post', content: { zh_cn: { content } }, key: imageKey });
   }
-  for (const file of fileMessages) {
-    await sendAttachmentMessage(file, 'file', sent++ === 0);
-  }
+  return sendBatch([...outgoing, ...fileMessages], { endpoint: parsedEndpoint, deadline: MEDIA_DEADLINE });
 }
 
 /**
@@ -507,15 +425,39 @@ async function recordOutgoing(text, names = []) {
   }
 }
 
+/** Print the one line the C4 broker hands back to the agent; exit 1 unless sent. */
+function reportResult({ status, text }, note = '') {
+  console.log(`C4-RESULT: ${text}${status === 'sent' ? '' : note}`);
+  if (status !== 'sent') process.exit(1);
+}
+
 async function send() {
   try {
     if (attachments.length) {
-      await withOpenAttachments(attachments, sendAttachments);
+      let result;
+      try {
+        result = await withOpenAttachments(attachments, sendAttachments);
+      } catch (err) {
+        console.log(`C4-RESULT: not sent: ${err.message}. Nothing reached the chat.`);
+        throw err;
+      }
+      reportResult(result);
       await recordOutgoing(message, attachments.map(({ name }) => name));
-    } else if (mediaMatch) {
-      const [, mediaType, mediaPath] = mediaMatch;
-      await sendMedia(mediaType, mediaPath);
-      await recordOutgoing(mediaType === 'image' ? '[sent image]' : '[sent file]');
+    } else if (media) {
+      // Text before the media may fail normally: nothing has been sent yet.
+      if (media.before) await sendText(endpointId, media.before);
+      const result = await sendMediaFile({ endpoint: parsedEndpoint, type: media.type, filePath: media.path, deadline: MEDIA_DEADLINE });
+      reportResult(result, media.before ? ' The text before it did reach the chat; do not send that text again.' : '');
+      // Text after the media is best effort: the media already landed, so a
+      // failure here must not fail the send and cause a duplicate on retry.
+      if (media.after) {
+        try {
+          await sendText(endpointId, media.after);
+        } catch (capErr) {
+          console.error(`Warning: media sent but trailing text failed: ${capErr.message}`);
+        }
+      }
+      await recordOutgoing([media.before, result.recordLabel, media.after].filter(Boolean).join('\n'));
     } else {
       await sendText(endpointId, message);
       await recordOutgoing(message);
