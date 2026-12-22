@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0-ax.1] - 2026-12-23
+
+Downstream changes on top of upstream 0.5.0 (replaces 0.3.7-ax.2).
+
+### Added
+- **Inbound voice and video.** The component downloads both, like files. Voice
+  notes are transcribed with Gemini (`GEMINI_API_KEY`, model override
+  `FEISHU_TRANSCRIBE_MODEL`); videos are only saved.
+- **Group replies @-mention the asker**, once per send. The inbound endpoint
+  carries `|req:<open_id>`; `scripts/send.js` still reads the former
+  `|sender:` for messages queued before the upgrade. Session groups ignore both.
+- **Result line for media and attachment sends**: `C4-RESULT: sent …`,
+  `not sent …` or `unknown …`. A partly delivered packet lists what is already
+  in the chat and what is not.
+- **Inline MP4 video** through `[MEDIA:video]`, `[MEDIA:file]`, native
+  attachments and `cli.js`.
+- **Captions around a `[MEDIA:]` line** are sent before and after the file.
+
+### Fixed
+- **No duplicate media.** Each message carries one `uuid`. When Feishu does not
+  answer, the chat is read back for the uploaded key, and the message is resent
+  only when it is confirmed absent.
+- **Uploads on a slow path.** The timeout grows with the file size and
+  timeouts, dropped connections, 429 and 5xx are retried. With `[MEDIA:]`, an
+  image over 10 MB goes as a file and anything over 30 MB is refused before
+  upload.
+- **The bot's own replies enter the chat history in websocket mode.** The
+  service now listens on `127.0.0.1:<webhook_port>` (default 3458) there too.
+- **Cards in restored history** read as their content, not raw JSON or Feishu's
+  upgrade notice. A row without `create_time` no longer drops the whole history.
+- **Mention names.** `@_user_1` no longer rewrites the start of `@_user_10`.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

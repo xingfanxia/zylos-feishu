@@ -1,6 +1,6 @@
 ---
 name: feishu
-version: 0.5.0
+version: 0.5.0-ax.1
 description: >-
   Feishu (飞书, China) channel, WebSocket or webhook mode. Use to reply to or
   send messages and media to Feishu users or groups, manage DM or group access,
@@ -33,8 +33,8 @@ lifecycle:
     - data/
 
 upgrade:
-  repo: zylos-ai/zylos-feishu
-  branch: main
+  repo: xingfanxia/zylos-feishu
+  branch: ax/v0.5.0
 
 config:
   required:
