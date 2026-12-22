@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { convertAtMentionsForCard } from '../src/lib/at-mention.js';
+import { convertAtMentionsForCard, senderMentionPrefix, senderMentionOnce } from '../src/lib/at-mention.js';
 
 // Feishu's two @-mention syntaxes are not interchangeable:
 //   text        <at user_id="ou_xxx">Display Name</at>
@@ -117,4 +117,49 @@ test('handles empty and non-string input without throwing', () => {
   assert.equal(convertAtMentionsForCard(''), '');
   assert.equal(convertAtMentionsForCard(null), null);
   assert.equal(convertAtMentionsForCard(undefined), undefined);
+});
+
+// ── senderMentionPrefix ──────────────────────────────────────────────────────
+
+test('group reply gets the sender prefix in the syntax of its message type', () => {
+  const ep = { type: 'group', req: 'ou_asker' };
+  assert.equal(senderMentionPrefix(ep, 'card', 'hi'), '<at id=ou_asker></at> ');
+  assert.equal(senderMentionPrefix(ep, 'text', 'hi'), '<at user_id="ou_asker"></at> ');
+});
+
+test('the former `sender` field still names the asker; `req` wins when both are present', () => {
+  assert.equal(senderMentionPrefix({ type: 'group', sender: 'ou_old' }, 'text', 'hi'), '<at user_id="ou_old"></at> ');
+  assert.equal(senderMentionPrefix({ type: 'group', req: 'ou_new', sender: 'ou_old' }, 'card', 'hi'), '<at id=ou_new></at> ');
+});
+
+test('no prefix outside groups or without a sender', () => {
+  assert.equal(senderMentionPrefix({ type: 'p2p', req: 'ou_asker' }, 'text', 'hi'), '');
+  assert.equal(senderMentionPrefix({ type: 'group' }, 'card', 'hi'), '');
+  assert.equal(senderMentionPrefix({}, 'card', 'hi'), '');
+  assert.equal(senderMentionPrefix(undefined, 'card', 'hi'), '');
+});
+
+test('no prefix when the reply already mentions the sender (either syntax)', () => {
+  const ep = { type: 'group', req: 'ou_asker' };
+  assert.equal(senderMentionPrefix(ep, 'text', 'ok <at user_id="ou_asker">A</at>'), '');
+  assert.equal(senderMentionPrefix(ep, 'card', 'ok <at id=ou_asker></at>'), '');
+});
+
+// ── senderMentionOnce ────────────────────────────────────────────────────────
+
+test('[MEDIA:] with captions before and after: only the first caption is prefixed', () => {
+  const m = senderMentionOnce({ type: 'group', req: 'ou_asker' });
+  // caption before the media goes out first and carries the mention
+  assert.equal(m.prefix('card', 'before'), '<at id=ou_asker></at> ');
+  m.sent();
+  // the caption after the media is a second message: no second mention
+  assert.equal(m.prefix('card', 'after'), '');
+  assert.equal(m.prefix('text', 'after'), '');
+});
+
+test('a failed card attempt keeps the prefix for its plain-text retry', () => {
+  const m = senderMentionOnce({ type: 'group', req: 'ou_asker' });
+  assert.equal(m.prefix('card', 'x'), '<at id=ou_asker></at> ');
+  // card send failed: sent() not called, the text fallback still mentions
+  assert.equal(m.prefix('text', 'x'), '<at user_id="ou_asker"></at> ');
 });

@@ -1,7 +1,7 @@
 /**
  * Structured endpoint strings passed to c4-receive.
  *
- * Format: chatId|type:<p2p|group>|root:rootId|parent:parentId|msg:messageId|thread:threadId
+ * Format: chatId|type:<p2p|group>|root:rootId|parent:parentId|msg:messageId|thread:threadId|req:openId
  *
  * buildEndpoint is the inbound builder used by src/index.js; its output format
  * must not change (scripts/send.js parses it for outbound routing).
@@ -10,13 +10,15 @@
  * without `|` yields just `{ chatId }`.
  */
 
-const ENDPOINT_KEYS = new Set(['type', 'root', 'parent', 'msg', 'thread']);
+const ENDPOINT_KEYS = new Set(['type', 'root', 'parent', 'msg', 'thread', 'req']);
 
 /**
  * Build structured endpoint string for C4.
- * Format: chatId|type:group|root:rootId|parent:parentId|msg:messageId|thread:threadId
+ * Format: chatId|type:group|root:rootId|parent:parentId|msg:messageId|thread:threadId|req:openId
+ * `req` is the asker's open_id: scripts/send.js @-mentions it on group replies.
+ * Core's status-notice dedupe already ignores `req:`, like `msg:` and `parent:`.
  */
-export function buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId } = {}) {
+export function buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId, senderOpenId } = {}) {
   let endpoint = chatId;
   if (chatType) {
     endpoint += `|type:${chatType}`;
@@ -33,13 +35,16 @@ export function buildEndpoint(chatId, { chatType, rootId, parentId, messageId, t
   if (threadId) {
     endpoint += `|thread:${threadId}`;
   }
+  if (senderOpenId) {
+    endpoint += `|req:${senderOpenId}`;
+  }
   return endpoint;
 }
 
 /**
  * Parse a structured endpoint string.
  * @param {string} endpoint
- * @returns {{chatId: string, type?: string, root?: string, parent?: string, msg?: string, thread?: string}}
+ * @returns {{chatId: string, type?: string, root?: string, parent?: string, msg?: string, thread?: string, req?: string}}
  */
 export function parseEndpoint(endpoint) {
   const parts = String(endpoint ?? '').split('|');
