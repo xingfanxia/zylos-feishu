@@ -205,7 +205,9 @@ and `<chat_id>|type:group` for a group. The type tells a multi-session Core whic
 conversation the message belongs to. The message is still sent as a plain
 message to the chat (no reply/quote), as with a bare `<chat_id>`, which also
 still works (see [Session Groups](#session-groups-multi-session-core)).
-To reply, use the `reply via` path exactly as given.
+To reply, use the `reply via` path exactly as given. In a group it carries
+`|req:<open_id>`, and the first text message of the reply @-mentions that
+person automatically; do not add the mention yourself.
 Send attachments per the comm-bridge rules.
 
 ```bash
@@ -502,7 +504,7 @@ On by default. Note mobile display limitation: cards cannot be long-pressed to c
 With a zylos-core that supports multi-session, each inbound message carries a
 session group, so every DM, group and group topic gets its own conversation
 thread. Replies still go through the same `reply via` path; nothing changes on
-the sending side (`scripts/send.js` and the endpoint format are unchanged).
+the sending side (`scripts/send.js` is unchanged).
 WebSocket and webhook mode use the same rules.
 
 | Conversation | Endpoint | Session group | Example |
@@ -518,7 +520,7 @@ Core adds the `feishu:` namespace (e.g. `feishu:dm-oc_...`).
 - Every group message with a `thread_id` gets its own topic group, in ordinary
   groups and topic groups alike. Quote/reply chains without a `thread_id` stay in
   the group. Threads inside a private chat are not split: one group per DM.
-- Per-message endpoint parts (`msg`, `root`, `parent`) never affect the group.
+- Per-message endpoint parts (`msg`, `root`, `parent`, `req`) never affect the group.
 - Ids are used verbatim, never truncated or hashed. On a multi-session Core, an
   endpoint that cannot be mapped (no or unknown `type:`, unexpected characters,
   name over 95 characters) is not sent to Core; the user is asked to try again

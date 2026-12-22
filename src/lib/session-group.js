@@ -12,7 +12,7 @@
  * them needs a migration planned together with Core, otherwise existing
  * groups lose their memory.
  *
- * Per-message parts of the endpoint (msg, root, parent) never take part.
+ * Per-message parts of the endpoint (msg, root, parent, req) never take part.
  * Nothing is guessed, rewritten, truncated or hashed: an endpoint without a
  * known type, an id with unexpected characters, or a name Core would reject
  * throws. The component never adds the `feishu:` namespace; Core does.

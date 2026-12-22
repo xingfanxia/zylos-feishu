@@ -252,6 +252,16 @@ test('missing or corrupt cache file is tolerated (treated as empty, then rewritt
   assert.equal(await resolveSessionGroup(CHAT, { cachePath, fetchChatMode: async () => 'group' }), `group-${CHAT}`);
 });
 
+test('the asker (req:, formerly sender:) never changes the group: one session per chat or topic, not per person', () => {
+  for (const base of [`${CHAT}|type:p2p|msg:om_1`, `${GROUP_CHAT}|type:group|msg:om_1`, `${GROUP_CHAT}|type:group|root:om_r|msg:om_1|thread:omt_1`]) {
+    const expected = sessionGroupFromEndpoint(base);
+    for (const sender of ['ou_alice', 'ou_bob', 'bad.id/with spaces']) {
+      assert.equal(sessionGroupFromEndpoint(`${base}|req:${sender}`), expected);
+      assert.equal(sessionGroupFromEndpoint(`${base}|sender:${sender}`), expected);
+    }
+  }
+});
+
 test('recordChatType writes atomically, only on change, and ignores invalid input', () => {
   const cachePath = path.join(tmpHome(), 'nested', 'chat-type-cache.json');
   assert.equal(recordChatType(CHAT, 'p2p', cachePath), true);

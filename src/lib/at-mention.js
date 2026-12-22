@@ -92,3 +92,42 @@ export function buildPostTextParagraph(text) {
   }
   return nodes;
 }
+
+/**
+ * @-mention prefix for the first chunk of a GROUP reply, so the person who
+ * asked gets a visible tag and a notification (a threaded reply alone does
+ * neither). The inbound endpoint carries the asker as `|req:<open_id>`
+ * (`sender` before 0.5.0-ax.1).
+ *
+ * Returns '' outside group chats, without a sender, or when the reply already
+ * mentions that open_id. `kind` picks the syntax: 'card' for interactive
+ * messages, 'text' for plain text (see the table at the top of this file).
+ *
+ * @param {{ req?: string, sender?: string, type?: string }} endpoint parsed endpoint fields
+ * @param {'card'|'text'} kind
+ * @param {string} text the chunk the prefix will be prepended to
+ * @returns {string}
+ */
+export function senderMentionPrefix({ req, sender, type } = {}, kind, text) {
+  const asker = req || sender;
+  if (!asker || type !== 'group') return '';
+  if (typeof text === 'string' && text.includes(asker)) return '';
+  return kind === 'card' ? `<at id=${asker}></at> ` : `<at user_id="${asker}"></at> `;
+}
+
+/**
+ * Once-per-send wrapper around senderMentionPrefix. One send.js run can post
+ * several messages (caption before a [MEDIA:] line, the media, caption after);
+ * only the first text message that actually goes out carries the mention.
+ * Call `sent()` after each successful text send; a failed card attempt that
+ * falls back to plain text therefore still gets the prefix on the retry.
+ *
+ * @param {{ req?: string, sender?: string, type?: string }} endpoint parsed endpoint fields
+ */
+export function senderMentionOnce(endpoint) {
+  let done = false;
+  return {
+    prefix: (kind, text) => (done ? '' : senderMentionPrefix(endpoint, kind, text)),
+    sent: () => { done = true; },
+  };
+}

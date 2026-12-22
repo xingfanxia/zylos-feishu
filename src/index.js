@@ -1241,7 +1241,7 @@ async function handleMessage(data) {
   }
 
   // Build structured endpoint with routing metadata
-  const endpoint = buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId });
+  const endpoint = buildEndpoint(chatId, { chatType, rootId, parentId, messageId, threadId, senderOpenId });
   // Remember DM vs group so a bare chat id (proactive send) maps to its
   // session group without an API call (scripts/session-group.js).
   recordChatType(chatId, chatType);

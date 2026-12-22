@@ -118,6 +118,27 @@ test('plain caption with an image uses native post mention nodes', t => {
   ]);
 });
 
+test('group replies @-mention the asker once, in the first text message of the send', t => {
+  const { send, attach } = fixture(t);
+  const endpoint_id = 'oc_chat|type:group|msg:om_trigger|req:ou_asker';
+  const texts = fields => send({ endpoint_id, ...fields }).calls
+    .filter(call => call.msg_type).map(call => [call.msg_type, call.content]);
+
+  const [[, plain]] = texts({ content: 'hi' });
+  assert.equal(plain.text, '<at user_id="ou_asker"></at> hi');
+  const [[, queued]] = texts({ content: 'hi', endpoint_id: 'oc_chat|type:group|msg:om_trigger|sender:ou_asker' });
+  assert.equal(queued.text, plain.text, 'messages queued before the upgrade');
+  const [[, card]] = texts({ content: '**hi**' });
+  assert.equal(card.body.elements[0].content, '<at id=ou_asker></at> **hi**');
+  const [[, post]] = texts({ content: 'hi', attachments: [attach('image', 'original.png')] });
+  assert.deepEqual(post.zh_cn.content[0], [{ tag: 'at', user_id: 'ou_asker' }, { tag: 'text', text: ' hi' }]);
+  const cardAndFile = texts({ content: '**hi**', attachments: [attach('file', 'a.pdf')] });
+  assert.equal(cardAndFile[0][1].body.elements[0].content, '<at id=ou_asker></at> **hi**');
+  const long = texts({ content: 'x'.repeat(2001), attachments: [attach('file', 'a.pdf')] });
+  assert.deepEqual(long.map(([type, c]) => [type, String(c.text ?? '').includes('ou_asker')]),
+    [['text', true], ['text', false], ['file', false]]);
+});
+
 test('markdown caption with an image retains the post mention syntax', t => {
   const { send, attach } = fixture(t);
   const content = '**Hi** <at user_id="ou_fixture">User</at> and <at user_id="all"></at>';

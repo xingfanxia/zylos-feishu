@@ -18,7 +18,7 @@ import path from 'path';
 
 import { getConfig, DATA_DIR } from '../src/lib/config.js';
 import { chooseReplyTarget } from '../src/lib/reply-target.js';
-import { buildPostTextParagraph, convertAtMentionsForCard } from '../src/lib/at-mention.js';
+import { buildPostTextParagraph, convertAtMentionsForCard, senderMentionOnce } from '../src/lib/at-mention.js';
 import { installConsoleRedaction, registerSecrets } from '../src/lib/redact.js';
 import { readOutbound, withOpenAttachments } from '../src/lib/outbound-attachments.js';
 import { buildMarkdownCard, sendToGroup, sendMessage, uploadImage, sendImage, uploadFile, sendFile, replyToMessage, sendMarkdownCard, replyMarkdownCard } from '../src/lib/message.js';
@@ -41,10 +41,12 @@ const { endpoint: rawEndpoint, text: message, attachments } = outbound;
 
 /**
  * Parse structured endpoint string.
- * Format: chatId|type:group|root:rootId|parent:parentId|msg:messageId
+ * Format: chatId|type:group|root:rootId|parent:parentId|msg:messageId|thread:threadId|req:openId
+ * `req` is the asker; `sender` is its former name, still read for messages
+ * queued before the upgrade.
  * Backward compatible: plain chatId without | works as before.
  */
-const ENDPOINT_KEYS = new Set(['type', 'root', 'parent', 'msg', 'thread']);
+const ENDPOINT_KEYS = new Set(['type', 'root', 'parent', 'msg', 'thread', 'req', 'sender']);
 
 function parseEndpoint(endpoint) {
   const parts = endpoint.split('|');
@@ -63,6 +65,8 @@ function parseEndpoint(endpoint) {
 
 const parsedEndpoint = parseEndpoint(rawEndpoint);
 const endpointId = parsedEndpoint.chatId;
+// Only the first text message this run sends @-mentions the asker (groups only).
+const senderMention = senderMentionOnce(parsedEndpoint);
 
 if (!attachments.length && message.trim() === '[SKIP]') {
   markTypingDone(parsedEndpoint.msg);
@@ -194,7 +198,8 @@ async function sendCardChunk(chunk, isFirstChunk) {
   // it is the only one documented for c4-send and the one that works on the
   // text path — so convert here, or every mention in a markdown-bearing message
   // renders as literal text and notifies nobody. See src/lib/at-mention.js.
-  const cardChunk = convertAtMentionsForCard(chunk);
+  let cardChunk = convertAtMentionsForCard(chunk);
+  if (isFirstChunk) cardChunk = senderMention.prefix('card', cardChunk) + cardChunk;
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
@@ -257,6 +262,7 @@ async function sendText(endpoint, text) {
     if (!result.success) {
       throw new Error(result.message);
     }
+    senderMention.sent();
     // Small delay between chunks
     if (i < chunks.length - 1) {
       await new Promise(r => setTimeout(r, 500));
@@ -274,6 +280,7 @@ async function sendText(endpoint, text) {
 async function sendPlainTextChunk(endpoint, chunk, isFirstChunk) {
   const { chatId, type } = parsedEndpoint;
   const isDM = type === 'p2p';
+  if (isFirstChunk) chunk = senderMention.prefix('text', chunk) + chunk;
   // p2p DMs only reply-to inside a topic thread (see reply-target.js).
   const replyTarget = chooseReplyTarget(parsedEndpoint, { isFirstChunk });
   let result;
@@ -407,7 +414,10 @@ async function sendAttachments(files) {
   const useCard = config.message?.useMarkdownCard && hasMarkdownContent(message);
   const chunks = message.trim() ? splitMessage(message, MAX_LENGTH) : [];
   let sent = 0;
-  for (const [index, chunk] of chunks.entries()) {
+  for (const [index, rawChunk] of chunks.entries()) {
+    // Posts and text messages share the text mention syntax; cards convert it.
+    const chunk = senderMention.prefix('text', rawChunk) + rawChunk;
+    senderMention.sent();
     if (images.length && index === chunks.length - 1) {
       const body = useCard
         ? [{ tag: 'md', text: chunk }]

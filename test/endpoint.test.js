@@ -15,6 +15,13 @@ test('buildEndpoint keeps the original field order and format', () => {
   assert.equal(buildEndpoint('oc_chat'), 'oc_chat');
 });
 
+test('the asker (req) goes last, and only when known', () => {
+  const ep = buildEndpoint('oc_chat', { chatType: 'group', messageId: 'om_msg', threadId: 'omt_t', senderOpenId: 'ou_asker' });
+  assert.equal(ep, 'oc_chat|type:group|msg:om_msg|thread:omt_t|req:ou_asker');
+  assert.equal(parseEndpoint(ep).req, 'ou_asker');
+  assert.equal(buildEndpoint('oc_chat', { chatType: 'group', senderOpenId: undefined }), 'oc_chat|type:group');
+});
+
 test('buildEndpoint skips empty and null fields', () => {
   assert.equal(
     buildEndpoint('oc_chat', { chatType: 'group', rootId: null, parentId: '', messageId: 'om_msg', threadId: null }),
