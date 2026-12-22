@@ -281,7 +281,19 @@ node ~/zylos/.claude/skills/feishu/scripts/download.js file om_xxx file_v3_xxx r
 The keys come from context messages like `[image, image_key: xxx, msg_id: xxx]`
 or `[file: name.pdf, file_key: xxx, msg_id: xxx]`.
 
+Voice notes and videos appear there as `[voice: …]` and `[video: …]`; fetch them
+with `download.js file` too.
+
 Output: local file path on success, error message on failure.
+
+## Inbound Voice and Video
+
+Voice notes and videos that reach the agent are downloaded like files. A voice
+note is transcribed and arrives as `[voice message, Ns] transcript: …`; a video
+is only saved and labelled "saved only, not analyzed". Transcription uses Gemini
+(`gemini-4-argon`, override with `FEISHU_TRANSCRIBE_MODEL`) and needs
+`GEMINI_API_KEY` in `ZYLOS_DIR/.env`; without it the message says the voice note
+could not be transcribed.
 
 ## Config Location
 

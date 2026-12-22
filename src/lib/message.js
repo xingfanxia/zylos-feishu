@@ -149,6 +149,9 @@ export async function listMessages(chatId, limit = 20, sortType = 'desc', startT
       page_size: Math.min(limit, 50),
       sort_type: sortType === 'asc' ? 'ByCreateTimeAsc' : 'ByCreateTimeDesc',
       user_id_type: 'open_id',
+      // Return cards as sent, not the transformed form whose body is only an
+      // upgrade notice (same parameter as im.message.get in index.js).
+      card_msg_content_type: 'user_card_content',
     };
 
     if (startTime) params.start_time = String(startTime);
@@ -157,15 +160,20 @@ export async function listMessages(chatId, limit = 20, sortType = 'desc', startT
     const res = await client.im.message.list({ params });
 
     if (res.code === 0) {
-      const messages = (res.data.items || []).map(msg => ({
-        id: msg.message_id,
-        type: msg.msg_type,
-        content: parseMessageContent(msg.body?.content, msg.msg_type),
-        sender: msg.sender?.id,
-        senderType: msg.sender?.sender_type,
-        createTime: new Date(parseInt(msg.create_time)).toISOString(),
-        mentions: msg.mentions || [],
-      }));
+      const messages = (res.data.items || []).map(msg => {
+        // A missing or non-numeric create_time would make toISOString() throw
+        // and drop every lazily loaded row, not just this one.
+        const ct = parseInt(msg.create_time, 10);
+        return {
+          id: msg.message_id,
+          type: msg.msg_type,
+          content: parseMessageContent(msg.body?.content, msg.msg_type),
+          sender: msg.sender?.id,
+          senderType: msg.sender?.sender_type,
+          createTime: (Number.isFinite(ct) ? new Date(ct) : new Date()).toISOString(),
+          mentions: msg.mentions || [],
+        };
+      });
 
       return { success: true, messages, hasMore: res.data.has_more };
     } else {
