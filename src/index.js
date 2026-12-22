@@ -24,6 +24,7 @@ import { extractInteractiveText } from './lib/card-text.js';
 import { resolveMentions } from './lib/mentions.js';
 import { describeInboundMedia, labelDownloadedMedia } from './lib/inbound-media.js';
 import { renderMergeForward, itemsFromResponse } from './lib/merge-forward.js';
+import { recordOutgoingHandler } from './lib/record-outgoing.js';
 import { sendToC4 as sendToC4Core, createRejectReply } from './lib/c4.js';
 import { buildEndpoint } from './lib/endpoint.js';
 import { selectContextWindow, isBehindCursor, createCursorMarker } from './lib/group-context.js';
@@ -1553,66 +1554,70 @@ function startWebhook(creds) {
     }
   });
 
-  // Health check
+  addInternalRoutes(app);
+
+  listenLocal(app, PORT, 'Webhook server', () => process.exit(1));
+}
+
+/** Local endpoints (health check, scripts/send.js), served in both connection modes. */
+function addInternalRoutes(app) {
   app.get('/health', (req, res) => {
     res.json({
       status: 'ok',
       service: 'zylos-feishu',
-      mode: 'webhook',
+      mode: connectionMode,
       cursors: Object.keys(groupCursors).length,
       botIdentity: botIdentity.status()
     });
   });
 
-  // Internal endpoint: record bot's outgoing messages into in-memory history
-  app.post('/internal/record-outgoing', (req, res) => {
-    // Validate internal token (process-local secret) to prevent unauthorized injection
-    const token = req.headers['x-internal-token'];
-    if (!token || token !== INTERNAL_SECRET) {
-      return res.status(403).json({ error: 'unauthorized' });
-    }
-    const { chatId, threadId, text, messageId } = req.body || {};
-    if (!text) return res.status(400).json({ error: 'missing text' });
-    const entry = {
-      timestamp: new Date().toISOString(),
-      message_id: messageId || `bot_${Date.now()}`,
-      user_id: botIdentity.openId || 'bot',
-      user_name: botIdentity.appName || 'bot',
-      text
-    };
-    // Thread messages go to thread only (context isolation)
-    if (threadId) {
-      recordHistoryEntry(getHistoryKey(chatId, threadId), entry);
-    } else if (chatId) {
-      recordHistoryEntry(chatId, entry);
-    }
-    res.json({ ok: true });
-  });
+  app.post('/internal/record-outgoing', recordOutgoingHandler({
+    secret: INTERNAL_SECRET,
+    record: recordHistoryEntry,
+    historyKey: getHistoryKey,
+    bot: () => ({ openId: botIdentity.openId, name: botIdentity.appName }),
+  }));
+}
 
+/** Listen on 127.0.0.1, retrying while a previous process releases the port. */
+function listenLocal(app, port, label, onFailure) {
   const maxRetries = 5;
   const retryDelayMs = 1000;
   let attempt = 0;
 
   const listenWithRetry = () => {
-    const server = app.listen(PORT, '127.0.0.1', () => {
+    const server = app.listen(port, '127.0.0.1', () => {
       webhookServer = server;
-      console.log(`[feishu] Webhook server running on 127.0.0.1:${PORT}`);
+      console.log(`[feishu] ${label} running on 127.0.0.1:${port}`);
     });
 
     server.on('error', (err) => {
       if (err.code === 'EADDRINUSE' && attempt < maxRetries) {
         attempt += 1;
-        console.warn(`[feishu] Port ${PORT} in use, retrying (${attempt}/${maxRetries})...`);
+        console.warn(`[feishu] Port ${port} in use, retrying (${attempt}/${maxRetries})...`);
         try { server.close(); } catch {}
         setTimeout(listenWithRetry, retryDelayMs);
         return;
       }
-      console.error(`[feishu] Webhook server failed: ${err.message}`);
-      process.exit(1);
+      console.error(`[feishu] ${label} failed: ${err.message}`);
+      onFailure();
     });
   };
 
   listenWithRetry();
+}
+
+/**
+ * WebSocket mode has no public server but still needs the local endpoints.
+ * Failing to bind only costs the bot's own replies in the chat history, so it
+ * never stops the message connection.
+ */
+function startInternalServer() {
+  const app = express();
+  app.use(express.json());
+  addInternalRoutes(app);
+  listenLocal(app, config.webhook_port || 3458, 'Internal server',
+    () => console.error('[feishu] Bot replies will be missing from chat history until restart'));
 }
 
 // ============================================================
@@ -1675,5 +1680,6 @@ if (!creds.app_id || !creds.app_secret) {
     startWebhook(creds);
   } else {
     startWebSocket(creds);
+    startInternalServer();
   }
 })();
